@@ -72,8 +72,8 @@ application with real requests, not inferred from a passing build.
 |---|---|
 | Runtime | Node.js 20.9+ (developed on 22.14.0) |
 | Language | TypeScript, `strict` |
-| Framework | Next.js 16.3.2, App Router |
-| UI | React 19.2.8 |
+| Framework | Next.js 16.5.3, App Router |
+| UI | React 19.3.1 |
 | Styling | Tailwind CSS v4 |
 | Persistence | **Supabase (PostgreSQL)** via `@supabase/supabase-js` |
 | Validation | Zod 4 |
@@ -602,6 +602,13 @@ Implemented from specification §17, deliberately simple:
 - `actualMinutes` is **never** modified automatically by work-log writes. The
   specification calls that calculation optional, so logged time is shown
   separately rather than overwriting a manual value.
+- **Estimated and actual hours are not columns in the task list** (December
+  2026). They remain on the form, on task detail, and in the Excel export —
+  nothing was removed from the record — but they were occupying 16% of the
+  table while reading `–` on nearly every row: on the instance this was
+  measured against, 5 of 51 tasks carried an estimate and **1 of 51** an actual.
+  A column that is empty for 98% of rows is not worth the width it takes from
+  the task title.
 
 ### Task assignment
 
@@ -684,7 +691,12 @@ URL.
 | `status` | `pending` · `in_progress` · `completed` · `blocked` | all |
 | `priority` | `low` · `medium` · `high` | all |
 | `due` | `overdue` · `today` · `week` · `none` | any |
-| `sort` | `updated` · `created` · `priority` · `status` | `updated` |
+| `done` | `hide` · `show` · `only` | **`hide`** |
+| `sort` | `work` · `updated` · `created` · `priority` · `status` | **`work`** |
+
+> **Amended (December 2026).** `done` is new and `sort` gained `work`, which is
+> also now the default in place of `updated`. Both defaults changed, which §12
+> previously forbade — see **Finished work** and **Work date** below.
 
 ### Behaviour
 
@@ -698,22 +710,62 @@ URL.
 - **Invalid values fall back safely.** A URL is user-editable, so
   `?status=banana` shows everything rather than raising an error. Parsing uses
   Zod with `.catch()` defaults.
-- Empty parameters are dropped from the URL. A bare `/app/tasks` behaves exactly
-  as it did before search existed.
-- **Sort orders:** priority is High → Medium → Low; status is In Progress →
-  Pending → Blocked → Completed. Every ordering tie-breaks on most-recently
-  updated, so results are stable.
+- Empty parameters are dropped from the URL, so a shared link carries only what
+  was actually chosen. **A bare `/app/tasks` is no longer "everything"**: it
+  applies the two defaults below. The previous wording — "behaves exactly as it
+  did before search existed" — is superseded.
+- **Finished work is out of the way by default** (`done=hide`). A task list is
+  read to decide what to do next, and completed tasks crowd that out: they
+  accumulate without limit, and sorted by recency the ones just finished sit at
+  the very top. On the instance this was designed against, 35 of 51 tasks were
+  complete, so the default view was two-thirds noise. `?status=completed`
+  overrides it — asking for one status explicitly must not collide with the
+  blanket rule and return nothing.
+- **The count never hides the omission.** The result line compares the two
+  counts rather than asking whether the user has filtered, so a default view
+  reads "16 of 51 tasks", never "51 tasks" above 16 rows.
+- **Sort orders:** work date is newest first; priority is High → Medium → Low;
+  status is In Progress → Pending → Blocked → Completed. Every ordering
+  tie-breaks on most-recently updated, so results are stable.
+- **"Work date" is the default sort, and is not `updatedAt`.** See below.
 - **"Overdue" excludes completed tasks** — finished work is not chased for being
   late.
 - Filter changes use `router.replace`, so debounced typing does not flood
   browser history. "Clear filters" is a real link and therefore a history entry.
 - **No pagination.** Not specified, and not appropriate at personal scale.
 
+### Work date — when the work happened, not when it was typed in
+
+**Decided · Implemented · Verified** (December 2026)
+
+`updatedAt` answers "when was this record last touched", which is not the
+question anyone asks of a task list. Finish something in November, record it in
+December, and the list says December — truthfully, and uselessly. Worse, sorted
+by recency it drags months-old work to the top.
+
+`taskWorkDate()` in `lib/tasks/filters.ts` resolves the honest date:
+
+- a **completed** task uses `completedAt`, labelled **Done**;
+- anything else uses `updatedAt`, labelled **Updated**.
+
+Both are compared as `YYYY-MM-DD`, so they sort against each other. The label
+is shown, because the two mean different things and an unlabelled column would
+silently mix them.
+
+Nothing had to be captured for this: `completedAt` was already filled when a
+task moves to Completed, and only when empty, so a hand-entered date always
+survives (§10). The data was already right; only the list was wrong.
+
+**Measured on the instance this was built against:** of 35 completed tasks, all
+35 carried a completion date; **16 had been recorded three or more days after
+the work was done, 8 of them two weeks or more later, and one 105 days later.**
+For nearly half the finished work, `updatedAt` was telling the wrong story.
+
 ### Scope
 
-- The **global task list** has search, all five filters, and sorting.
-- **Project detail** has a status filter and sorting **but no search** —
-  specification §9 defines it that way.
+- The **global task list** has search, all six filters, and sorting.
+- **Project detail** has a status filter, the completed-work filter and sorting
+  **but no search** — specification §9 defines it that way.
 - **Projects** and **work logs** have no search or filters; the specification
   does not ask for them.
 
@@ -800,15 +852,23 @@ a query narrowed the list.
 
 ### Known dependency advisory — Accepted / Deferred
 
-`exceljs@4.4.0` depends on `uuid@8.3.2`, which carries a **moderate** advisory:
-*missing buffer bounds check in v3/v5/v6 when `buf` is provided.*
+**Amended (December 2026 dependency review).** Three root advisories now sit
+inside ExcelJS's zip and file-walking machinery. `npm audit` reports eight,
+but five of those are packages that merely depend on the three (`archiver`,
+`archiver-utils`, `exceljs`, `rimraf`, `zip-stream`); the roots are:
 
-- ExcelJS 4.4.0 is the latest release; npm's suggested remedy is a major
-  downgrade to 3.4.0.
-- The vulnerable path requires passing a caller-controlled buffer into `uuid`,
-  which ExcelJS never exposes.
-- **Decision: accepted and deferred**, not blocking. ExcelJS is not to be
-  replaced.
+| Package | Severity | Advisory | Reachable here? |
+|---|---|---|---|
+| `unzipper` | high | Zip Slip arbitrary file write | **No** — reading a zip is the attack path, and the application only ever *writes* a workbook (`workbook.xlsx.writeBuffer()`). Verified: no read call exists |
+| `glob` | moderate | absolute `ignore` pattern bypass | **No** — file-walking, not on the export path |
+| `uuid` | moderate | missing buffer bounds check in v3/v5/v6 | **No** — requires passing a caller-controlled buffer into `uuid`, which ExcelJS never exposes |
+
+- Every one is fixable only by a **major downgrade of ExcelJS to 1.7.0**, which
+  would lose the export entirely.
+- **Decision: accepted and deferred**, unchanged and now broadened. ExcelJS is
+  not to be replaced or downgraded.
+- This is the *only* remaining advisory cluster: the Next.js and Zod advisories
+  that appeared during 2026 were cleared by upgrade, not accepted (§3).
 
 ExcelJS is imported in exactly one file, `lib/tasks/export.ts`, whose first line
 is `import "server-only"`. It cannot enter the browser bundle.
@@ -986,6 +1046,20 @@ Navigation: Dashboard · Projects · Tasks · Work logs · Settings.
 - Table column widths are `table-fixed` and sum to **exactly 100%**. Exceeding
   100% pushes the final column outside the container — this caused two separate
   clipping defects during development and is now an explicit rule.
+- **The widths are computed, not written out.** `columnWidths()` in
+  `TaskList.tsx` derives them from which optional columns are present, so the
+  four combinations cannot drift out of sync or stop totalling 100.
+- **A column that would repeat one value on every row is dropped**, and its
+  width goes to the task title. Filtering to one project and one person left
+  every row restating both — truncated — across 30% of the table, while the
+  title, the only column anyone scans, was cut mid-word. The title now takes
+  25% when both are shown and 55% when neither is.
+- **Widths are tuned at 1024px, the narrowest the table is ever shown**, inside
+  a content column roughly 790px wide once the sidebar is removed — not at a
+  comfortable width. Two collisions only appear there: the date ran into the
+  Edit link, and the "In Progress" badge wrapped onto a second line, making
+  every row taller. The date's label sits on its own line for the same reason,
+  and `StatusBadge` carries `whitespace-nowrap`.
 - `min-w-0` is applied to grid and flex children that can receive long content.
   A grid item defaults to `min-width: auto`, so a truncated (`nowrap`) heading
   otherwise holds its track open and forces the whole page to scroll sideways.
@@ -1099,6 +1173,39 @@ only `.env*` file in git. `SUPABASE_SERVICE_ROLE_KEY` must never carry a
 the built client bundle, the string `SERVICE_ROLE` appears in none of them, and
 a byte-exact search for the key's own value across the **whole** of `.next` —
 server output included — returns no match.
+
+### Security response headers
+
+**Decided · Implemented · Verified** (December 2026)
+
+Set in `next.config.ts` for every route, so they apply to pages, the export
+route and 404s alike.
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'`, `script-src`/`style-src` additionally `'unsafe-inline'`, `img-src 'self' data: blob:`, `connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `upgrade-insecure-requests` | The application loads nothing cross-origin: `next/font` self-hosts both faces at build time, there is no CDN or analytics, and the browser never talks to Supabase. `'unsafe-inline'` is a known weakening (§21.6) |
+| `X-Frame-Options` | `DENY` | Legacy companion to `frame-ancestors` |
+| `X-Content-Type-Options` | `nosniff` | The export streams a binary workbook |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Task and project ids stay out of cross-site referrers |
+| `Permissions-Policy` | camera, microphone, geolocation, payment, usb all `()` | No device API is used; say so |
+| `Strict-Transport-Security` | supplied by Vercel | Already present on the deployment |
+
+`poweredByHeader: false` removes `X-Powered-By: Next.js`.
+
+**`connect-src 'self'` is deliberately a tripwire.** A browser-side Supabase
+client is explicitly ruled out (§23); if one were ever added it would be
+blocked by the policy rather than quietly working.
+
+**The image optimizer is disabled** (`images: { unoptimized: true }`). The
+application renders no images at all, yet `/_next/image` answered **200** on the
+deployment — pure attack surface, and the subject of two of the critical
+advisories cleared in this review. It now answers 404.
+
+**Verified against a production build:** every header is emitted on `/login`,
+`X-Powered-By` is absent, `/_next/image` returns 404, all eighteen routes still
+resolve as before, and the signed-in application — dashboard, tasks, projects,
+work logs, settings — renders with **zero** console messages, so nothing the
+policy governs is being blocked.
 
 ### Final deployment architecture
 
@@ -1306,11 +1413,18 @@ what remains is architectural.
    is to verify against a fixed dummy hash on the miss path. **Recorded during
    the pre-production audit; deliberately not fixed in this pass**, because it
    changes the login path and the deployment is access-restricted (§19).
-6. **No HTTP security headers.** `next.config.ts` sets no `headers()`, so there
-   is no Content-Security-Policy, `X-Frame-Options`/`frame-ancestors`,
-   `Referrer-Policy` or HSTS, and `X-Powered-By: Next.js` is served. Nothing in
-   the application depends on their absence; adding them is a configuration
-   change, deferred to the deployment decision (§19).
+6. **The Content-Security-Policy allows inline scripts and styles.**
+   `script-src` and `style-src` carry `'unsafe-inline'`, because Next.js streams
+   the RSC payload through inline `<script>` tags and `next/font` injects an
+   inline `<style>`. Removing it requires nonces, and nonces require
+   middleware, which this application deliberately does not use (§7). Every
+   other directive is `'self'` or stricter (§19). The practical exposure is
+   small — no user-supplied HTML is ever rendered and React escapes every value
+   — but the policy is weaker than it reads.
+
+   > **Superseded.** This entry previously read "No HTTP security headers …
+   > `next.config.ts` sets no `headers()`". Headers were added in the December
+   > 2026 review; see §19.
 
 **Assessment:** the storage architecture is suitable for real deployment,
 including serverless. The remaining items are product and hardening decisions,

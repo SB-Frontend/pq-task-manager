@@ -42,7 +42,13 @@ export async function GET(request: Request) {
   return new NextResponse(workbook, {
     headers: {
       "content-type": XLSX_CONTENT_TYPE,
-      "content-disposition": `attachment; filename="${exportFilename(hasActiveFilters(query))}"`,
+      // "filtered" also covers the default of leaving completed work out:
+      // hasActiveFilters() answers "has the user narrowed this", which is the
+      // right question for the UI but the wrong one for a filename. A workbook
+      // missing every finished task should say so.
+      "content-disposition": `attachment; filename="${exportFilename(
+        hasActiveFilters(query) || query.done !== "show",
+      )}"`,
       "cache-control": "no-store",
     },
   });

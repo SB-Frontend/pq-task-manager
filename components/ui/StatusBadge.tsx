@@ -34,8 +34,10 @@ export default function StatusBadge({ status }: { status: Status }) {
   const { label, className } = STATUSES[status];
 
   return (
+    // whitespace-nowrap: "In Progress" otherwise breaks across two lines in a
+    // narrow table cell, which made every row in the list taller than the rest.
     <span
-      className={`inline-flex items-center rounded border px-1.5 py-0.5 text-xs font-medium ${className}`}
+      className={`inline-flex items-center whitespace-nowrap rounded border px-1.5 py-0.5 text-xs font-medium ${className}`}
     >
       {label}
     </span>

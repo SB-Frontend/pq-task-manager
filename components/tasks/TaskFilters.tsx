@@ -15,6 +15,7 @@ export type FilterField =
   | "status"
   | "priority"
   | "due"
+  | "done"
   | "sort";
 
 const STATUS_OPTIONS = [
@@ -37,12 +38,25 @@ const DUE_OPTIONS = [
   { value: "none", label: "No due date" },
 ];
 
+const DONE_OPTIONS = [
+  { value: "hide", label: "Hide completed" },
+  { value: "show", label: "Include completed" },
+  { value: "only", label: "Completed only" },
+];
+
 const SORT_OPTIONS = [
-  { value: "updated", label: "Recently updated" },
+  { value: "work", label: "Work date" },
+  { value: "updated", label: "Last edited" },
   { value: "created", label: "Created date" },
   { value: "priority", label: "Priority" },
   { value: "status", label: "Status" },
 ];
+
+/** Fields whose default is not "" and so cannot be counted by emptiness alone. */
+const DEFAULTS: Partial<Record<FilterField, string>> = {
+  done: "hide",
+  sort: "work",
+};
 
 interface TaskFiltersProps {
   fields: readonly FilterField[];
@@ -117,6 +131,24 @@ export default function TaskFilters({
 
   const has = (field: FilterField) => fields.includes(field);
 
+  /**
+   * How many selects are away from their default.
+   *
+   * Shown on the Filters button so collapsing the panel never hides the fact
+   * that something is narrowing the list. Search is excluded: its box stays
+   * visible, so it speaks for itself.
+   */
+  const narrowedCount = fields.filter((field) => {
+    if (field === "search") return false;
+    const value = params.get(field) ?? DEFAULTS[field] ?? "";
+    return value !== (DEFAULTS[field] ?? "");
+  }).length;
+
+  // Open only when something is already applied, so a filtered link arrives
+  // showing why it is filtered. A native <details> rather than a div: it opens
+  // and closes without JavaScript, the same reason dialogs here are <dialog>.
+  const [panelOpen, setPanelOpen] = useState(narrowedCount > 0);
+
   // The export carries the current query string verbatim, so the workbook and
   // the visible list can never disagree about what is being shown.
   const queryString = params.toString();
@@ -130,20 +162,37 @@ export default function TaskFilters({
         role="search"
         // Without JavaScript this still submits as a normal GET request.
         action={pathname}
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+        className="space-y-3"
       >
-        {has("search") && (
-          <div className="min-w-0 sm:col-span-2 lg:col-span-4">
-            <SearchInput
-              name="q"
-              label="Search tasks"
-              placeholder="Search title, description, project or tags"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-          </div>
-        )}
+        <div className="flex items-end gap-3">
+          {has("search") && (
+            <div className="min-w-0 flex-1">
+              <SearchInput
+                name="q"
+                label="Search tasks"
+                placeholder="Search title, description, project or tags"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
+          )}
+        </div>
 
+        <details
+          open={panelOpen}
+          onToggle={(event) => setPanelOpen(event.currentTarget.open)}
+          className="rounded-lg border border-border"
+        >
+          <summary className="cursor-pointer list-none rounded-lg px-3 py-2 text-sm text-muted transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground/30">
+            Filters
+            {narrowedCount > 0 && (
+              <span className="ml-2 rounded border border-border px-1.5 py-0.5 text-xs">
+                {narrowedCount}
+              </span>
+            )}
+          </summary>
+
+          <div className="grid gap-3 border-t border-border p-3 sm:grid-cols-2 lg:grid-cols-4">
         {has("project") && (
           <div className="min-w-0">
             <Select
@@ -218,34 +267,54 @@ export default function TaskFilters({
           </div>
         )}
 
+        {has("done") && (
+          <div className="min-w-0">
+            <Select
+              label="Completed work"
+              name="done"
+              options={DONE_OPTIONS}
+              value={params.get("done") ?? "hide"}
+              onChange={(event) => setParam("done", event.target.value)}
+            />
+          </div>
+        )}
+
         {has("sort") && (
           <div className="min-w-0">
             <Select
               label="Sort by"
               name="sort"
               options={SORT_OPTIONS}
-              value={params.get("sort") ?? "updated"}
+              value={params.get("sort") ?? "work"}
               onChange={(event) => setParam("sort", event.target.value)}
             />
           </div>
         )}
 
-        {/* Only reachable without JavaScript; the selects apply on change. */}
-        <noscript>
-          <button
-            type="submit"
-            className="h-9 rounded-md border border-border px-4 text-sm"
-          >
-            Apply
-          </button>
-        </noscript>
+            {/* Only reachable without JavaScript; the selects apply on change. */}
+            <noscript>
+              <button
+                type="submit"
+                className="h-9 rounded-md border border-border px-4 text-sm"
+              >
+                Apply
+              </button>
+            </noscript>
+          </div>
+        </details>
       </form>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
+        {/*
+          Compares the counts rather than trusting `active`: completed work is
+          hidden by default, so a list can be narrower than the total without
+          the user having touched anything. Saying "51 tasks" above 32 rows
+          would be a lie of omission.
+        */}
         <p aria-live="polite" className="text-xs text-muted">
-          {active
-            ? `${resultCount} of ${totalCount} ${totalCount === 1 ? "task" : "tasks"}`
-            : `${totalCount} ${totalCount === 1 ? "task" : "tasks"}`}
+          {resultCount === totalCount
+            ? `${totalCount} ${totalCount === 1 ? "task" : "tasks"}`
+            : `${resultCount} of ${totalCount} ${totalCount === 1 ? "task" : "tasks"}`}
         </p>
 
         <div className="flex flex-wrap items-center gap-3">

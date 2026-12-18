@@ -17,6 +17,7 @@ const OWNER_FIELDS = [
   "status",
   "priority",
   "due",
+  "done",
   "sort",
 ] as const;
 
@@ -31,6 +32,7 @@ const MEMBER_FIELDS = [
   "status",
   "priority",
   "due",
+  "done",
   "sort",
 ] as const;
 
@@ -98,7 +100,18 @@ export default async function TasksPage({
               }
             />
           ) : (
-            <TaskList tasks={tasks} />
+            /*
+              A column that would repeat one value on every row is dropped and
+              its width given to the title: filtering to a single project or a
+              single person already states that value once, in the filter bar.
+            */
+            <TaskList
+              tasks={tasks}
+              showProject={query.projectId === ""}
+              // A member sees only their own tasks, so the column would read
+              // their own name on every row whatever the filter says.
+              showAssignee={canCreate && query.assigneeId === ""}
+            />
           )}
         </>
       )}
