@@ -72,8 +72,8 @@ application with real requests, not inferred from a passing build.
 |---|---|
 | Runtime | Node.js 20.9+ (developed on 22.14.0) |
 | Language | TypeScript, `strict` |
-| Framework | Next.js 16.3.2, App Router |
-| UI | React 19.2.8 |
+| Framework | Next.js 16.5.3, App Router |
+| UI | React 19.3.1 |
 | Styling | Tailwind CSS v4 |
 | Persistence | **Supabase (PostgreSQL)** via `@supabase/supabase-js` |
 | Validation | Zod 4 |
@@ -800,15 +800,23 @@ a query narrowed the list.
 
 ### Known dependency advisory — Accepted / Deferred
 
-`exceljs@4.4.0` depends on `uuid@8.3.2`, which carries a **moderate** advisory:
-*missing buffer bounds check in v3/v5/v6 when `buf` is provided.*
+**Amended (December 2026 dependency review).** Three root advisories now sit
+inside ExcelJS's zip and file-walking machinery. `npm audit` reports eight,
+but five of those are packages that merely depend on the three (`archiver`,
+`archiver-utils`, `exceljs`, `rimraf`, `zip-stream`); the roots are:
 
-- ExcelJS 4.4.0 is the latest release; npm's suggested remedy is a major
-  downgrade to 3.4.0.
-- The vulnerable path requires passing a caller-controlled buffer into `uuid`,
-  which ExcelJS never exposes.
-- **Decision: accepted and deferred**, not blocking. ExcelJS is not to be
-  replaced.
+| Package | Severity | Advisory | Reachable here? |
+|---|---|---|---|
+| `unzipper` | high | Zip Slip arbitrary file write | **No** — reading a zip is the attack path, and the application only ever *writes* a workbook (`workbook.xlsx.writeBuffer()`). Verified: no read call exists |
+| `glob` | moderate | absolute `ignore` pattern bypass | **No** — file-walking, not on the export path |
+| `uuid` | moderate | missing buffer bounds check in v3/v5/v6 | **No** — requires passing a caller-controlled buffer into `uuid`, which ExcelJS never exposes |
+
+- Every one is fixable only by a **major downgrade of ExcelJS to 1.7.0**, which
+  would lose the export entirely.
+- **Decision: accepted and deferred**, unchanged and now broadened. ExcelJS is
+  not to be replaced or downgraded.
+- This is the *only* remaining advisory cluster: the Next.js and Zod advisories
+  that appeared during 2026 were cleared by upgrade, not accepted (§3).
 
 ExcelJS is imported in exactly one file, `lib/tasks/export.ts`, whose first line
 is `import "server-only"`. It cannot enter the browser bundle.
@@ -1100,6 +1108,39 @@ the built client bundle, the string `SERVICE_ROLE` appears in none of them, and
 a byte-exact search for the key's own value across the **whole** of `.next` —
 server output included — returns no match.
 
+### Security response headers
+
+**Decided · Implemented · Verified** (December 2026)
+
+Set in `next.config.ts` for every route, so they apply to pages, the export
+route and 404s alike.
+
+| Header | Value | Why |
+|---|---|---|
+| `Content-Security-Policy` | `default-src 'self'`, `script-src`/`style-src` additionally `'unsafe-inline'`, `img-src 'self' data: blob:`, `connect-src 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, `upgrade-insecure-requests` | The application loads nothing cross-origin: `next/font` self-hosts both faces at build time, there is no CDN or analytics, and the browser never talks to Supabase. `'unsafe-inline'` is a known weakening (§21.6) |
+| `X-Frame-Options` | `DENY` | Legacy companion to `frame-ancestors` |
+| `X-Content-Type-Options` | `nosniff` | The export streams a binary workbook |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Task and project ids stay out of cross-site referrers |
+| `Permissions-Policy` | camera, microphone, geolocation, payment, usb all `()` | No device API is used; say so |
+| `Strict-Transport-Security` | supplied by Vercel | Already present on the deployment |
+
+`poweredByHeader: false` removes `X-Powered-By: Next.js`.
+
+**`connect-src 'self'` is deliberately a tripwire.** A browser-side Supabase
+client is explicitly ruled out (§23); if one were ever added it would be
+blocked by the policy rather than quietly working.
+
+**The image optimizer is disabled** (`images: { unoptimized: true }`). The
+application renders no images at all, yet `/_next/image` answered **200** on the
+deployment — pure attack surface, and the subject of two of the critical
+advisories cleared in this review. It now answers 404.
+
+**Verified against a production build:** every header is emitted on `/login`,
+`X-Powered-By` is absent, `/_next/image` returns 404, all eighteen routes still
+resolve as before, and the signed-in application — dashboard, tasks, projects,
+work logs, settings — renders with **zero** console messages, so nothing the
+policy governs is being blocked.
+
 ### Final deployment architecture
 
 **Decided.** This is the shape the application deploys in; nothing below is
@@ -1306,11 +1347,18 @@ what remains is architectural.
    is to verify against a fixed dummy hash on the miss path. **Recorded during
    the pre-production audit; deliberately not fixed in this pass**, because it
    changes the login path and the deployment is access-restricted (§19).
-6. **No HTTP security headers.** `next.config.ts` sets no `headers()`, so there
-   is no Content-Security-Policy, `X-Frame-Options`/`frame-ancestors`,
-   `Referrer-Policy` or HSTS, and `X-Powered-By: Next.js` is served. Nothing in
-   the application depends on their absence; adding them is a configuration
-   change, deferred to the deployment decision (§19).
+6. **The Content-Security-Policy allows inline scripts and styles.**
+   `script-src` and `style-src` carry `'unsafe-inline'`, because Next.js streams
+   the RSC payload through inline `<script>` tags and `next/font` injects an
+   inline `<style>`. Removing it requires nonces, and nonces require
+   middleware, which this application deliberately does not use (§7). Every
+   other directive is `'self'` or stricter (§19). The practical exposure is
+   small — no user-supplied HTML is ever rendered and React escapes every value
+   — but the policy is weaker than it reads.
+
+   > **Superseded.** This entry previously read "No HTTP security headers …
+   > `next.config.ts` sets no `headers()`". Headers were added in the December
+   > 2026 review; see §19.
 
 **Assessment:** the storage architecture is suitable for real deployment,
 including serverless. The remaining items are product and hardening decisions,
