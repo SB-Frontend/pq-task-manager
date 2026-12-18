@@ -3,11 +3,27 @@ import { z } from "zod";
 import { today } from "@/lib/format";
 import type { Task, TaskPriority, TaskStatus } from "@/types";
 
-export const TASK_SORTS = ["updated", "created", "priority", "status"] as const;
+export const TASK_SORTS = [
+  "work",
+  "updated",
+  "created",
+  "priority",
+  "status",
+] as const;
 export type TaskSort = (typeof TASK_SORTS)[number];
 
 export const DUE_FILTERS = ["any", "overdue", "today", "week", "none"] as const;
 export type DueFilter = (typeof DUE_FILTERS)[number];
+
+/**
+ * Whether finished work is in the list.
+ *
+ * `hide` is the default. A task tracker is read to decide what to do next, and
+ * completed tasks crowd that out: they accumulate without limit and, sorted by
+ * "recently updated", the ones you *just* finished sit at the very top.
+ */
+export const DONE_FILTERS = ["hide", "show", "only"] as const;
+export type DoneFilter = (typeof DONE_FILTERS)[number];
 
 const TASK_STATUSES = ["pending", "in_progress", "completed", "blocked"] as const;
 const TASK_PRIORITIES = ["low", "medium", "high"] as const;
@@ -23,6 +39,7 @@ export interface TaskQuery {
   status: TaskStatus | "";
   priority: TaskPriority | "";
   due: DueFilter;
+  done: DoneFilter;
   sort: TaskSort;
 }
 
@@ -33,7 +50,8 @@ export const EMPTY_TASK_QUERY: TaskQuery = {
   status: "",
   priority: "",
   due: "any",
-  sort: "updated",
+  done: "hide",
+  sort: "work",
 };
 
 /**
@@ -47,7 +65,8 @@ const querySchema = z.object({
   status: z.union([z.enum(TASK_STATUSES), z.literal("")]).catch(""),
   priority: z.union([z.enum(TASK_PRIORITIES), z.literal("")]).catch(""),
   due: z.enum(DUE_FILTERS).catch("any"),
-  sort: z.enum(TASK_SORTS).catch("updated"),
+  done: z.enum(DONE_FILTERS).catch("hide"),
+  sort: z.enum(TASK_SORTS).catch("work"),
 });
 
 type RawSearchParams = Record<string, string | string[] | undefined>;
@@ -66,8 +85,13 @@ export function parseTaskQuery(params: RawSearchParams): TaskQuery {
     status: first(params.status),
     priority: first(params.priority),
     due: first(params.due),
+    done: first(params.done),
     sort: first(params.sort),
   });
+
+  // Asking for one status explicitly outranks the blanket "hide finished work":
+  // ?status=completed must show completed tasks, not nothing at all.
+  const done = parsed.status === "completed" ? "show" : parsed.done;
 
   return {
     q: parsed.q,
@@ -76,11 +100,12 @@ export function parseTaskQuery(params: RawSearchParams): TaskQuery {
     status: parsed.status,
     priority: parsed.priority,
     due: parsed.due,
+    done,
     sort: parsed.sort,
   };
 }
 
-/** True when anything is narrowing or re-ordering the list. */
+/** True when anything is narrowing or re-ordering the list beyond the default. */
 export function hasActiveFilters(query: TaskQuery): boolean {
   return (
     query.q !== "" ||
@@ -89,7 +114,8 @@ export function hasActiveFilters(query: TaskQuery): boolean {
     query.status !== "" ||
     query.priority !== "" ||
     query.due !== "any" ||
-    query.sort !== "updated"
+    query.done !== EMPTY_TASK_QUERY.done ||
+    query.sort !== EMPTY_TASK_QUERY.sort
   );
 }
 
@@ -161,10 +187,41 @@ function newestFirst(a: Task, b: Task): number {
   return b.updatedAt.localeCompare(a.updatedAt);
 }
 
+/**
+ * When the work happened, as distinct from when the record was last touched.
+ *
+ * `updatedAt` answers "when did I type this in", which is not the question
+ * anyone is asking of a task list. Finish something in November, record it in
+ * December, and `updatedAt` says December — truthfully, but uselessly, and it
+ * drags months-old work to the top of a list sorted by recency.
+ *
+ * A completed task already carries the real date in `completedAt`, which the
+ * form fills with today only when it is empty, so a hand-entered date always
+ * survives. This prefers it. Anything unfinished has no better answer than
+ * `updatedAt`, which for live work is also the honest one.
+ *
+ * Both halves are compared as `YYYY-MM-DD`, so they sort against each other.
+ */
+export function taskWorkDate(task: Task): {
+  date: string;
+  label: "Done" | "Updated";
+} {
+  if (task.status === "completed" && task.completedAt) {
+    return { date: task.completedAt, label: "Done" };
+  }
+
+  return { date: task.updatedAt.slice(0, 10), label: "Updated" };
+}
+
 /** Every ordering falls back to most-recently-updated so ties are stable. */
 function compare(sort: TaskSort) {
   return (a: FilterableTask, b: FilterableTask): number => {
     switch (sort) {
+      case "work":
+        return (
+          taskWorkDate(b).date.localeCompare(taskWorkDate(a).date) ||
+          newestFirst(a, b)
+        );
       case "created":
         return b.createdAt.localeCompare(a.createdAt) || newestFirst(a, b);
       case "priority":
@@ -199,6 +256,11 @@ export function applyTaskQuery<T extends FilterableTask>(
     }
 
     if (query.status && task.status !== query.status) return false;
+
+    // Finished work is out of the way by default; see DONE_FILTERS.
+    if (query.done === "hide" && task.status === "completed") return false;
+    if (query.done === "only" && task.status !== "completed") return false;
+
     if (query.priority && task.priority !== query.priority) return false;
     if (!matchesDue(task, query.due)) return false;
     // A whitespace-only search is treated as no search at all.

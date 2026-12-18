@@ -602,6 +602,13 @@ Implemented from specification §17, deliberately simple:
 - `actualMinutes` is **never** modified automatically by work-log writes. The
   specification calls that calculation optional, so logged time is shown
   separately rather than overwriting a manual value.
+- **Estimated and actual hours are not columns in the task list** (December
+  2026). They remain on the form, on task detail, and in the Excel export —
+  nothing was removed from the record — but they were occupying 16% of the
+  table while reading `–` on nearly every row: on the instance this was
+  measured against, 5 of 51 tasks carried an estimate and **1 of 51** an actual.
+  A column that is empty for 98% of rows is not worth the width it takes from
+  the task title.
 
 ### Task assignment
 
@@ -684,7 +691,12 @@ URL.
 | `status` | `pending` · `in_progress` · `completed` · `blocked` | all |
 | `priority` | `low` · `medium` · `high` | all |
 | `due` | `overdue` · `today` · `week` · `none` | any |
-| `sort` | `updated` · `created` · `priority` · `status` | `updated` |
+| `done` | `hide` · `show` · `only` | **`hide`** |
+| `sort` | `work` · `updated` · `created` · `priority` · `status` | **`work`** |
+
+> **Amended (December 2026).** `done` is new and `sort` gained `work`, which is
+> also now the default in place of `updated`. Both defaults changed, which §12
+> previously forbade — see **Finished work** and **Work date** below.
 
 ### Behaviour
 
@@ -698,22 +710,62 @@ URL.
 - **Invalid values fall back safely.** A URL is user-editable, so
   `?status=banana` shows everything rather than raising an error. Parsing uses
   Zod with `.catch()` defaults.
-- Empty parameters are dropped from the URL. A bare `/app/tasks` behaves exactly
-  as it did before search existed.
-- **Sort orders:** priority is High → Medium → Low; status is In Progress →
-  Pending → Blocked → Completed. Every ordering tie-breaks on most-recently
-  updated, so results are stable.
+- Empty parameters are dropped from the URL, so a shared link carries only what
+  was actually chosen. **A bare `/app/tasks` is no longer "everything"**: it
+  applies the two defaults below. The previous wording — "behaves exactly as it
+  did before search existed" — is superseded.
+- **Finished work is out of the way by default** (`done=hide`). A task list is
+  read to decide what to do next, and completed tasks crowd that out: they
+  accumulate without limit, and sorted by recency the ones just finished sit at
+  the very top. On the instance this was designed against, 35 of 51 tasks were
+  complete, so the default view was two-thirds noise. `?status=completed`
+  overrides it — asking for one status explicitly must not collide with the
+  blanket rule and return nothing.
+- **The count never hides the omission.** The result line compares the two
+  counts rather than asking whether the user has filtered, so a default view
+  reads "16 of 51 tasks", never "51 tasks" above 16 rows.
+- **Sort orders:** work date is newest first; priority is High → Medium → Low;
+  status is In Progress → Pending → Blocked → Completed. Every ordering
+  tie-breaks on most-recently updated, so results are stable.
+- **"Work date" is the default sort, and is not `updatedAt`.** See below.
 - **"Overdue" excludes completed tasks** — finished work is not chased for being
   late.
 - Filter changes use `router.replace`, so debounced typing does not flood
   browser history. "Clear filters" is a real link and therefore a history entry.
 - **No pagination.** Not specified, and not appropriate at personal scale.
 
+### Work date — when the work happened, not when it was typed in
+
+**Decided · Implemented · Verified** (December 2026)
+
+`updatedAt` answers "when was this record last touched", which is not the
+question anyone asks of a task list. Finish something in November, record it in
+December, and the list says December — truthfully, and uselessly. Worse, sorted
+by recency it drags months-old work to the top.
+
+`taskWorkDate()` in `lib/tasks/filters.ts` resolves the honest date:
+
+- a **completed** task uses `completedAt`, labelled **Done**;
+- anything else uses `updatedAt`, labelled **Updated**.
+
+Both are compared as `YYYY-MM-DD`, so they sort against each other. The label
+is shown, because the two mean different things and an unlabelled column would
+silently mix them.
+
+Nothing had to be captured for this: `completedAt` was already filled when a
+task moves to Completed, and only when empty, so a hand-entered date always
+survives (§10). The data was already right; only the list was wrong.
+
+**Measured on the instance this was built against:** of 35 completed tasks, all
+35 carried a completion date; **16 had been recorded three or more days after
+the work was done, 8 of them two weeks or more later, and one 105 days later.**
+For nearly half the finished work, `updatedAt` was telling the wrong story.
+
 ### Scope
 
-- The **global task list** has search, all five filters, and sorting.
-- **Project detail** has a status filter and sorting **but no search** —
-  specification §9 defines it that way.
+- The **global task list** has search, all six filters, and sorting.
+- **Project detail** has a status filter, the completed-work filter and sorting
+  **but no search** — specification §9 defines it that way.
 - **Projects** and **work logs** have no search or filters; the specification
   does not ask for them.
 
@@ -994,6 +1046,20 @@ Navigation: Dashboard · Projects · Tasks · Work logs · Settings.
 - Table column widths are `table-fixed` and sum to **exactly 100%**. Exceeding
   100% pushes the final column outside the container — this caused two separate
   clipping defects during development and is now an explicit rule.
+- **The widths are computed, not written out.** `columnWidths()` in
+  `TaskList.tsx` derives them from which optional columns are present, so the
+  four combinations cannot drift out of sync or stop totalling 100.
+- **A column that would repeat one value on every row is dropped**, and its
+  width goes to the task title. Filtering to one project and one person left
+  every row restating both — truncated — across 30% of the table, while the
+  title, the only column anyone scans, was cut mid-word. The title now takes
+  25% when both are shown and 55% when neither is.
+- **Widths are tuned at 1024px, the narrowest the table is ever shown**, inside
+  a content column roughly 790px wide once the sidebar is removed — not at a
+  comfortable width. Two collisions only appear there: the date ran into the
+  Edit link, and the "In Progress" badge wrapped onto a second line, making
+  every row taller. The date's label sits on its own line for the same reason,
+  and `StatusBadge` carries `whitespace-nowrap`.
 - `min-w-0` is applied to grid and flex children that can receive long content.
   A grid item defaults to `min-width: auto`, so a truncated (`nowrap`) heading
   otherwise holds its track open and forces the whole page to scroll sideways.

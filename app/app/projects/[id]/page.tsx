@@ -15,8 +15,8 @@ import { getProject } from "@/lib/projects/queries";
 import { hasActiveFilters, parseTaskQuery } from "@/lib/tasks/filters";
 import { listTasksForProject } from "@/lib/tasks/queries";
 
-/** Specification section 9: filter by status, plus sorting. */
-const PROJECT_TASK_FIELDS = ["status", "sort"] as const;
+/** Specification section 9: filter by status, plus sorting and finished work. */
+const PROJECT_TASK_FIELDS = ["status", "done", "sort"] as const;
 
 export async function generateMetadata({
   params,
@@ -168,8 +168,16 @@ export default async function ProjectDetailPage({
             />
           )
         ) : (
-          /* Every task here belongs to this project, so the column is redundant. */
-          <TaskList tasks={projectTasks} showProject={false} />
+          /*
+            Every task here belongs to this project, so that column is
+            redundant. A member sees only their own tasks, so for them the
+            assignee column is redundant too.
+          */
+          <TaskList
+            tasks={projectTasks}
+            showProject={false}
+            showAssignee={canAddTask}
+          />
         )}
 
         {taskTotal > 0 && projectTasks.length === 0 && (
